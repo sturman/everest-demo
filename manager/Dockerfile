@@ -1,6 +1,6 @@
-FROM ghcr.io/catarial/everest-ci/build-kit-base:v1.5.2
+FROM ghcr.io/everest/everest-ci/build-kit-base:v1.6.0
 
-ARG EVEREST_VERSION=2025.10.0
+ARG EVEREST_VERSION=2026.10.0
 ENV EVEREST_VERSION=${EVEREST_VERSION}
 
 RUN echo "Copying compile-time patches before starting compile"
@@ -9,6 +9,26 @@ COPY . /tmp/
 
 RUN echo "Installing patch and vim"
 RUN bash /tmp/os-pkg-install.sh
+
+# The following mirrors EVerest's .ci/build-kit/docker/Dockerfile for 2026.10.0,
+# which upstream CI layers on top of build-kit-base
+
+# EVerest 2026.10 needs edm >= 0.9.0; build-kit-base v1.6.0 ships 0.8.0, which fails
+# configure. Without edm in PATH the build installs its own.
+RUN python3 -m pip uninstall -y --break-system-packages edm_tool
+
+# compile.sh builds with -DEVEREST_ENABLE_RS_SUPPORT=ON, which needs Rust >= 1.86 and cxxbridge
+ARG RUST_VERSION=1.86.0
+ARG CXXBRIDGE_VERSION=1.0.194
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:$PATH
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+      | sh -s -- -y --no-modify-path --profile minimal \
+           --component rustfmt --default-toolchain ${RUST_VERSION} \
+ && cargo install cxxbridge-cmd --locked --version ${CXXBRIDGE_VERSION} \
+ && rm -rf ${CARGO_HOME}/registry ${CARGO_HOME}/git \
+ && chmod -R a+w ${CARGO_HOME} ${RUSTUP_HOME}
 
 # Cloning the repo now and copying files over
 RUN echo "Clone and initial compile"
