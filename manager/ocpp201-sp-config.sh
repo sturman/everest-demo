@@ -2,7 +2,7 @@
 echo "Applying generic OCPP configuration with ${DEMO_VERSION}, ${CSMS_SP1_BASE} and ${CHARGE_STATION_ID}"
 if [[ "$DEMO_VERSION" =~ sp1 || "$DEMO_VERSION" =~ sp2 || "$DEMO_VERSION" =~ sp3 ]]; then
     cp /tmp/config-sil-ocpp201-pnc.yaml /ext/source/config/config-sil-ocpp201-pnc.yaml
-    if grep -q "tls_active: true" /ext/source/config/config-sil-ocpp201-pnc.yaml; then
+    if grep -qE "^ +tls: (prefer|require)" /ext/source/config/config-sil-ocpp201-pnc.yaml; then
         echo "TLS over ISO enabled, expanding certs."
         pushd /ext/ && tar xf /tmp/cached_certs_correct_name_emaid.tar.gz
 

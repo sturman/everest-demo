@@ -1,24 +1,37 @@
+# Based on EVerest 2026.10.0 config/config-sil-ocpp201-pnc.yaml, with demo changes:
+# a single EVSE (the upstream EVSE 2 modules are removed), a single-phase EV and
+# no forced CertificateInstallation
 active_modules:
   iso15118_charger:
-    module: EvseV2G
+    module: Evse15118D20
+    mapping:
+      module:
+        evse: 1
     config_module:
       device: auto
-      tls_security: allow
-      verify_contract_cert_chain: false
+      supported_ISO15118_2: true
+      supported_DIN70121: true
     connections:
       security:
         - module_id: evse_security
           implementation_id: main
   iso15118_car:
-    module: PyEvJosev
+    module: Ev15118
     config_module:
       device: auto
-      supported_ISO15118_2: true
-      tls_active: true
-      is_cert_install_needed: false
+      supported_protocols: ISO15118_2
+      tls: prefer
+      tls_version: "1.2"
+      enable_pnc: true
+      # demo: install a contract certificate only when none is present (was is_cert_install_needed: false)
+      pnc_force_cert_install: false
   evse_manager_1:
     module: EvseManager
+    mapping:
+      module:
+        evse: 1
     config_module:
+      enable_nodered_interface: true
       connector_id: 1
       evse_id: "DE*PNX*00001"
       session_logging: true
@@ -27,7 +40,6 @@ active_modules:
       ac_hlc_enabled: true
       ac_hlc_use_5percent: false
       ac_enforce_hlc: false
-      max_current_import_A: 16
     connections:
       bsp:
         - module_id: yeti_driver_1
@@ -50,13 +62,14 @@ active_modules:
       connector_id: 1
   slac:
     module: SlacSimulator
-  car_simulator_1:
+  ev_manager_1:
     module: EvManager
     config_module:
       connector_id: 1
       auto_enable: true
       auto_exec: false
       auto_exec_commands: sleep 1;iec_wait_pwr_ready;sleep 1;draw_power_regulated 16,3;sleep 30;unplug
+      # demo: single-phase EV
       three_phases: false
     connections:
       ev_board_support:
@@ -100,6 +113,9 @@ active_modules:
       private_key_password: "123456"
   token_provider_1:
     module: DummyTokenProviderManual
+    config_implementation:
+      main:
+        mqtt_topic: 'everest_api/dummy_token_provider/cmd/provide'
   auth:
     module: Auth
     config_module:
@@ -180,6 +196,12 @@ active_modules:
       evse_energy_sink:
         - module_id: evse_manager_1_api_sink
           implementation_id: external_limits
+  ev_api:
+    module: EvAPI
+    connections:
+      ev_manager:
+        - implementation_id: ev_manager
+          module_id: ev_manager_1
   error_history:
     module: ErrorHistory
     config_implementation:
