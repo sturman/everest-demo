@@ -13,6 +13,17 @@ RUN bash /tmp/os-pkg-install.sh
 # The following mirrors EVerest's .ci/build-kit/docker/Dockerfile for 2026.10.0,
 # which upstream CI layers on top of build-kit-base
 
+# The EEBUS module builds eebus-grpc with Go. everest-ci v1.6.0 (run-env-base) always installs
+# the linux-amd64 Go tarball, so on arm64 `go` fails with "Exec format error". Reinstall the
+# same Go version for the target architecture.
+ARG TARGETARCH
+RUN if [ "${TARGETARCH}" != "amd64" ]; then \
+        rm -rf /usr/local/go \
+        && curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz" \
+           | tar -C /usr/local -xz; \
+    fi \
+ && go version
+
 # EVerest 2026.10 needs edm >= 0.9.0; build-kit-base v1.6.0 ships 0.8.0, which fails
 # configure. Without edm in PATH the build installs its own.
 RUN python3 -m pip uninstall -y --break-system-packages edm_tool
