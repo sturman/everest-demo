@@ -1,0 +1,338 @@
+diff --git a/lib/everest/iso15118/include/iso15118/ev/d2/evse_info.hpp b/lib/everest/iso15118/include/iso15118/ev/d2/evse_info.hpp
+index 9bc1765..eba37c0 100644
+--- a/lib/everest/iso15118/include/iso15118/ev/d2/evse_info.hpp
++++ b/lib/everest/iso15118/include/iso15118/ev/d2/evse_info.hpp
+@@ -10,6 +10,7 @@
+ 
+ #include <iso15118/message_2/charge_parameter_discovery.hpp>
+ #include <iso15118/message_2/common_types.hpp>
++#include <iso15118/session/feedback.hpp>
+ 
+ namespace iso15118::ev::d2 {
+ 
+@@ -29,6 +30,10 @@ struct EvseInfo {
+     // ChargeParameterDiscoveryRes
+     everest::lib::util::fixed_vector<message_2::datatypes::PMaxScheduleEntry, 12> selected_pmax_schedule{};
+     std::optional<message_2::datatypes::PhysicalValue> ac_nominal_voltage{std::nullopt};
++    // DC: ChargeParameterDiscoveryRes, merged with the CurrentDemandRes limits
++    std::optional<iso15118::session::feedback::DcMaximumLimits> dc_present_limits{std::nullopt};
++    // DC: EVSEPresentVoltage of the last CurrentDemandRes
++    float dc_present_voltage{0.0f};
+ };
+ 
+ } // namespace iso15118::ev::d2
+diff --git a/lib/everest/iso15118/include/iso15118/ev/detail/d2/context_helper.hpp b/lib/everest/iso15118/include/iso15118/ev/detail/d2/context_helper.hpp
+index d4bc34c..4e7af63 100644
+--- a/lib/everest/iso15118/include/iso15118/ev/detail/d2/context_helper.hpp
++++ b/lib/everest/iso15118/include/iso15118/ev/detail/d2/context_helper.hpp
+@@ -2,6 +2,7 @@
+ // Copyright Pionix GmbH and Contributors to EVerest
+ #pragma once
+ 
++#include <algorithm>
+ #include <optional>
+ #include <utility>
+ 
+@@ -9,6 +10,7 @@
+ #include <iso15118/ev/d2/context.hpp>
+ #include <iso15118/ev/d2/state/session_stop.hpp>
+ #include <iso15118/ev/detail/context_helper.hpp>
++#include <iso15118/ev/detail/dc_target_limit.hpp>
+ #include <iso15118/ev/message_2/response_variant.hpp>
+ #include <iso15118/ev/session/stop_reason.hpp>
+ #include <iso15118/message_2/common_types.hpp>
+@@ -50,4 +52,12 @@ inline bool is_dc_mode(message_2::datatypes::EnergyTransferMode mode) {
+            mode == EnergyTransferMode::DC_combo_core or mode == EnergyTransferMode::DC_unique;
+ }
+ 
++// The DC parameters for a CurrentDemandReq, with the target current limited to what the EVSE offers
++inline params::DcChargeParams limited_dc_params(const Context& ctx) {
++    auto params = ctx.get_dc_params();
++    params.target_current = limit_dc_target_current(params.target_current, ctx.evse_info.dc_present_limits,
++                                                    std::max(params.target_voltage, ctx.evse_info.dc_present_voltage));
++    return params;
++}
++
+ } // namespace iso15118::ev::d2
+diff --git a/lib/everest/iso15118/include/iso15118/ev/detail/dc_target_limit.hpp b/lib/everest/iso15118/include/iso15118/ev/detail/dc_target_limit.hpp
+new file mode 100644
+index 0000000..8023f93
+--- /dev/null
++++ b/lib/everest/iso15118/include/iso15118/ev/detail/dc_target_limit.hpp
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: Apache-2.0
++// Copyright Pionix GmbH and Contributors to EVerest
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <optional>
++
++#include <iso15118/session/feedback.hpp>
++
++namespace iso15118::ev {
++
++// Merges the EVSE maximum limits carried by a response onto the ones known so far; a limit the response
++// leaves out keeps its previous value.
++inline ::iso15118::session::feedback::DcMaximumLimits
++merge_dc_limits(const std::optional<::iso15118::session::feedback::DcMaximumLimits>& known,
++                std::optional<float> voltage, std::optional<float> current, std::optional<float> power) {
++    auto limits = known.value_or(::iso15118::session::feedback::DcMaximumLimits{});
++    if (voltage.has_value()) {
++        limits.voltage = *voltage;
++    }
++    if (current.has_value()) {
++        limits.current = *current;
++    }
++    if (power.has_value()) {
++        limits.power = *power;
++    }
++    return limits;
++}
++
++// The DC target current a real EV requests: never more than the EVSE maximum current, nor than the EVSE
++// maximum power at `voltage`. Unknown or non-finite limits are ignored. A limited value is rounded down to
++// 0.1 A, so the PhysicalValue encoding (round to nearest) cannot lift it above the limit.
++inline float limit_dc_target_current(float target_current,
++                                     const std::optional<::iso15118::session::feedback::DcMaximumLimits>& evse_limits,
++                                     float voltage) {
++    if (not evse_limits.has_value() or not std::isfinite(target_current)) {
++        return target_current;
++    }
++    float limit = target_current;
++    if (std::isfinite(evse_limits->current) and evse_limits->current >= 0.0f) {
++        limit = std::min(limit, evse_limits->current);
++    }
++    if (evse_limits->power.has_value() and std::isfinite(*evse_limits->power) and *evse_limits->power >= 0.0f and
++        std::isfinite(voltage) and voltage > 0.0f) {
++        limit = std::min(limit, *evse_limits->power / voltage);
++    }
++    if (limit >= target_current) {
++        return target_current;
++    }
++    return std::max(0.0f, std::floor(limit * 10.0f) / 10.0f);
++}
++
++} // namespace iso15118::ev
+diff --git a/lib/everest/iso15118/include/iso15118/ev/din/evse_info.hpp b/lib/everest/iso15118/include/iso15118/ev/din/evse_info.hpp
+index dd8348a..e5f974d 100644
+--- a/lib/everest/iso15118/include/iso15118/ev/din/evse_info.hpp
++++ b/lib/everest/iso15118/include/iso15118/ev/din/evse_info.hpp
+@@ -15,6 +15,8 @@ struct EvseInfo {
+     std::string evse_id;
+     // ChargeParameterDiscoveryRes, merged with the CurrentDemandRes limits.
+     std::optional<iso15118::session::feedback::DcMaximumLimits> dc_present_limits{std::nullopt};
++    // EVSEPresentVoltage of the last CurrentDemandRes
++    float dc_present_voltage{0.0f};
+ };
+ 
+ } // namespace iso15118::ev::din
+diff --git a/lib/everest/iso15118/src/iso15118/ev/d2/state/charge_parameter_discovery.cpp b/lib/everest/iso15118/src/iso15118/ev/d2/state/charge_parameter_discovery.cpp
+index 2d94120..673c0db 100644
+--- a/lib/everest/iso15118/src/iso15118/ev/d2/state/charge_parameter_discovery.cpp
++++ b/lib/everest/iso15118/src/iso15118/ev/d2/state/charge_parameter_discovery.cpp
+@@ -154,6 +154,7 @@ Result ChargeParameterDiscovery::feed(Event ev) {
+ 
+     const bool is_dc = is_dc_mode(m_ctx.params().energy_transfer_mode);
+     if (is_dc and result.dc_limits.has_value()) {
++        m_ctx.evse_info.dc_present_limits = result.dc_limits;
+         m_ctx.feedback.dc_evse_present_limits(result.dc_limits.value());
+     }
+     if (result.ac_nominal_voltage.has_value()) {
+diff --git a/lib/everest/iso15118/src/iso15118/ev/d2/state/current_demand.cpp b/lib/everest/iso15118/src/iso15118/ev/d2/state/current_demand.cpp
+index 020322c..839f78f 100644
+--- a/lib/everest/iso15118/src/iso15118/ev/d2/state/current_demand.cpp
++++ b/lib/everest/iso15118/src/iso15118/ev/d2/state/current_demand.cpp
+@@ -7,6 +7,7 @@
+ #include <iso15118/ev/detail/d2/context_helper.hpp>
+ #include <iso15118/ev/detail/d2/state/current_demand.hpp>
+ #include <iso15118/ev/detail/d2/state/state_helper.hpp>
++#include <iso15118/ev/detail/dc_target_limit.hpp>
+ 
+ namespace iso15118::ev::d2::state {
+ 
+@@ -80,9 +81,19 @@ Result CurrentDemand::feed(Event ev) {
+ 
+     if (const auto limits = current_demand::evse_present_limits(*res)) {
+         m_ctx.feedback.dc_evse_present_limits(*limits);
++        const auto value = [](const std::optional<dt::PhysicalValue>& v) -> std::optional<float> {
++            if (not v.has_value()) {
++                return std::nullopt;
++            }
++            return static_cast<float>(dt::from_physical_value(*v));
++        };
++        m_ctx.evse_info.dc_present_limits =
++            merge_dc_limits(m_ctx.evse_info.dc_present_limits, value(res->evse_maximum_voltage_limit),
++                            value(res->evse_maximum_current_limit), value(res->evse_maximum_power_limit));
+     }
+ 
+-    m_ctx.feedback.dc_evse_present_values(static_cast<float>(dt::from_physical_value(res->evse_present_voltage)),
++    m_ctx.evse_info.dc_present_voltage = static_cast<float>(dt::from_physical_value(res->evse_present_voltage));
++    m_ctx.feedback.dc_evse_present_values(m_ctx.evse_info.dc_present_voltage,
+                                           static_cast<float>(dt::from_physical_value(res->evse_present_current)));
+ 
+     std::optional<session::StopReason> charger_stop;
+@@ -108,7 +119,7 @@ Result CurrentDemand::feed(Event ev) {
+         }
+     }
+ 
+-    m_ctx.send_request(current_demand::create_request(m_ctx.get_dc_params()));
++    m_ctx.send_request(current_demand::create_request(limited_dc_params(m_ctx)));
+     return Result::awaiting();
+ }
+ 
+diff --git a/lib/everest/iso15118/src/iso15118/ev/d2/state/power_delivery.cpp b/lib/everest/iso15118/src/iso15118/ev/d2/state/power_delivery.cpp
+index 8cd1a7f..972ab92 100644
+--- a/lib/everest/iso15118/src/iso15118/ev/d2/state/power_delivery.cpp
++++ b/lib/everest/iso15118/src/iso15118/ev/d2/state/power_delivery.cpp
+@@ -105,7 +105,7 @@ Result accepted(Context& ctx, bool is_dc, const PowerDelivery::Stop& stop) {
+ 
+ BasePointerType to_charge_loop(Context& ctx) {
+     if (is_dc_mode(ctx.params().energy_transfer_mode)) {
+-        ctx.send_request(current_demand::create_request(ctx.get_dc_params()));
++        ctx.send_request(current_demand::create_request(limited_dc_params(ctx)));
+         return ctx.create_state<CurrentDemand>();
+     }
+     ctx.send_request(charging_status::create_request());
+diff --git a/lib/everest/iso15118/src/iso15118/ev/din/state/current_demand.cpp b/lib/everest/iso15118/src/iso15118/ev/din/state/current_demand.cpp
+index 2d84495..7d4075c 100644
+--- a/lib/everest/iso15118/src/iso15118/ev/din/state/current_demand.cpp
++++ b/lib/everest/iso15118/src/iso15118/ev/din/state/current_demand.cpp
+@@ -2,9 +2,11 @@
+ // Copyright Pionix GmbH and Contributors to EVerest
+ #include <iso15118/ev/din/state/current_demand.hpp>
+ 
++#include <algorithm>
+ #include <optional>
+ 
+ #include <iso15118/detail/helper.hpp>
++#include <iso15118/ev/detail/dc_target_limit.hpp>
+ #include <iso15118/ev/detail/din/context_helper.hpp>
+ #include <iso15118/ev/detail/din/state/current_demand.hpp>
+ #include <iso15118/ev/detail/din/state/state_helper.hpp>
+@@ -44,7 +46,10 @@ void send(Context& ctx) {
+     current_demand::RequestParams request_params;
+     request_params.dc_ev_status = make_dc_ev_status(params, true);
+     request_params.target_voltage = params.target_voltage;
+-    request_params.target_current = params.target_current;
++    // Never more than the EVSE offers, as a real EV does
++    request_params.target_current =
++        limit_dc_target_current(params.target_current, ctx.evse_info.dc_present_limits,
++                                std::max(params.target_voltage, ctx.evse_info.dc_present_voltage));
+     request_params.max_voltage_limit = params.max_voltage;
+     request_params.max_current_limit = params.max_charge_current;
+     // Optional in DIN; an unset module value is left out rather than advertised as 0.
+@@ -106,7 +111,8 @@ Result CurrentDemand::feed(Event ev) {
+         m_ctx.feedback.dc_evse_present_limits(limits.value());
+     }
+ 
+-    m_ctx.feedback.dc_evse_present_values(static_cast<float>(res->evse_present_voltage),
++    m_ctx.evse_info.dc_present_voltage = static_cast<float>(res->evse_present_voltage);
++    m_ctx.feedback.dc_evse_present_values(m_ctx.evse_info.dc_present_voltage,
+                                           static_cast<float>(res->evse_present_current));
+ 
+     if (current_demand::charger_requests_stop(*res)) {
+diff --git a/lib/everest/iso15118/test/iso15118/ev/d2/current_demand.cpp b/lib/everest/iso15118/test/iso15118/ev/d2/current_demand.cpp
+index 29cf35d..43566ac 100644
+--- a/lib/everest/iso15118/test/iso15118/ev/d2/current_demand.cpp
++++ b/lib/everest/iso15118/test/iso15118/ev/d2/current_demand.cpp
+@@ -266,3 +266,52 @@ SCENARIO("ISO15118-2 EV CurrentDemand rejects malformed responses") {
+     wrong.evse_processing = dt::EVSEProcessing::Finished;
+     check_rejection_paths(callbacks, ev::d2::StateID::CurrentDemand, make_fsm, make_ok, wrong);
+ }
++
++SCENARIO("ISO15118-2 EV CurrentDemand requests no more than the SECC maximum current and power") {
++    const ev::feedback::Callbacks callbacks{};
++    PrimedState<ev::d2::state::CurrentDemand> primed{callbacks, d2_no_seed, by_power_delivery};
++    REQUIRE(primed.helper.get_message_exchange().take_request().has_value());
++
++    const auto next_target = [&primed](const message_2::CurrentDemandResponse& res) {
++        primed.handle_response(res);
++        REQUIRE(primed.feed(ev::d2::Event::V2GTP_MESSAGE).output == ev::d2::Disposition::Awaiting);
++        const auto request = primed.take_requests().get<message_2::CurrentDemandRequest>();
++        REQUIRE(request.has_value());
++        return dt::from_physical_value(request->ev_target_current);
++    };
++
++    GIVEN("a maximum current below the EV target") {
++        auto res = make_response(d2_header(), dt::ResponseCode::OK);
++        res.evse_maximum_current_limit = dt::to_physical_value(60.0, dt::Unit::A);
++        THEN("the target is the maximum current") {
++            REQUIRE(next_target(res) == 60.0);
++        }
++        AND_WHEN("a later response carries no limits") {
++            REQUIRE(next_target(res) == 60.0);
++            auto bare = make_response(d2_header(), dt::ResponseCode::OK);
++            bare.evse_maximum_voltage_limit.reset();
++            bare.evse_maximum_current_limit.reset();
++            bare.evse_maximum_power_limit.reset();
++            THEN("the earlier limit still applies") {
++                REQUIRE(next_target(bare) == 60.0);
++            }
++        }
++    }
++
++    GIVEN("a maximum power below the EV target at the present voltage") {
++        auto res = make_response(d2_header(), dt::ResponseCode::OK);
++        res.evse_present_voltage = dt::to_physical_value(410.0, dt::Unit::V);
++        res.evse_maximum_power_limit = dt::to_physical_value(15000.0, dt::Unit::W);
++        THEN("the target is rounded down to stay within the power") {
++            const auto target = next_target(res);
++            REQUIRE(target == 36.5);
++            REQUIRE(target * 410.0 <= 15000.0);
++        }
++    }
++
++    GIVEN("limits above the EV target") {
++        THEN("the target is unchanged") {
++            REQUIRE(next_target(make_response(d2_header(), dt::ResponseCode::OK)) == 100.0);
++        }
++    }
++}
+diff --git a/lib/everest/iso15118/test/iso15118/ev/din/current_demand.cpp b/lib/everest/iso15118/test/iso15118/ev/din/current_demand.cpp
+index 5056f44..d0c2952 100644
+--- a/lib/everest/iso15118/test/iso15118/ev/din/current_demand.cpp
++++ b/lib/everest/iso15118/test/iso15118/ev/din/current_demand.cpp
+@@ -247,3 +247,42 @@ SCENARIO("DIN 70121 EV CurrentDemand reports the SECC's present voltage and curr
+     REQUIRE(reported.at(0) == std::pair<float, float>{398.0f, 120.0f});
+     REQUIRE(reported.at(1) == std::pair<float, float>{401.0f, 124.0f});
+ }
++
++SCENARIO("DIN 70121 EV CurrentDemand requests no more than the EVSE maximum current and power") {
++    const ev::feedback::Callbacks callbacks{};
++    PrimedState<State> primed{callbacks, seed_params};
++
++    const auto next_target = [&primed](const message_din::CurrentDemandResponse& res) {
++        primed.handle_response(res);
++        REQUIRE(primed.feed(ev::din::Event::V2GTP_MESSAGE).output == ev::din::Disposition::Awaiting);
++        const auto request = primed.take_requests().get<message_din::CurrentDemandRequest>();
++        REQUIRE(request.has_value());
++        return request->ev_target_current;
++    };
++
++    GIVEN("a maximum current below the EV target") {
++        auto res = ok_response(header());
++        res.evse_maximum_current_limit = 80.0;
++        THEN("the target is the maximum current, also after a response without limits") {
++            REQUIRE(next_target(res) == 80.0);
++            REQUIRE(next_target(ok_response(header())) == 80.0);
++        }
++    }
++
++    GIVEN("a maximum power below the EV target at the present voltage") {
++        auto res = ok_response(header());
++        res.evse_present_voltage = 410.0;
++        res.evse_maximum_power_limit = 30000.0;
++        THEN("the target is rounded down to stay within the power") {
++            const auto target = next_target(res);
++            REQUIRE(target <= 30000.0 / 410.0);
++            REQUIRE(target > 73.0);
++        }
++    }
++
++    GIVEN("no limits from the EVSE") {
++        THEN("the target is unchanged") {
++            REQUIRE(next_target(ok_response(header())) == 125.0);
++        }
++    }
++}
