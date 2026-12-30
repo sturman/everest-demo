@@ -1,6 +1,6 @@
 FROM ghcr.io/everest/everest-ci/build-kit-base:v1.6.0
 
-ARG EVEREST_VERSION=2026.10.0
+ARG EVEREST_VERSION=2026.10.1
 ENV EVEREST_VERSION=${EVEREST_VERSION}
 
 RUN echo "Copying compile-time patches before starting compile"
@@ -10,7 +10,7 @@ COPY . /tmp/
 RUN echo "Installing patch and vim"
 RUN bash /tmp/os-pkg-install.sh
 
-# The following mirrors EVerest's .ci/build-kit/docker/Dockerfile for 2026.10.0,
+# The following mirrors EVerest's .ci/build-kit/docker/Dockerfile for 2026.10.1,
 # which upstream CI layers on top of build-kit-base
 
 # The EEBUS module builds eebus-grpc with Go. everest-ci v1.6.0 (run-env-base) always installs

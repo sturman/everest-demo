@@ -1,4 +1,4 @@
-# Based on EVerest 2026.10.0 config/config-sil-dc.yaml (no demo-specific changes)
+# Based on EVerest 2026.10.1 config/config-sil-dc.yaml (no demo-specific changes)
 active_modules:
   iso15118_charger:
     module: Evse15118D20

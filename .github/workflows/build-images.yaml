@@ -9,7 +9,7 @@ name: build-images
 on:
   push:
     branches:
-      - build/everest-2026.10.0
+      - build/everest-2026.10.1
   workflow_dispatch:
 
 concurrency:

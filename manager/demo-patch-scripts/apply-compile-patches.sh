@@ -5,7 +5,7 @@ echo "Applying compile-time patches"
 
 COMPILE_SCRIPT=/ext/scripts/compile.sh
 
-# 2026.10.0: departure time is merged upstream (2025.12); single-phase is an AC-demo change, not applied
+# 2026.10.1: departure time is merged upstream (2025.12); single-phase is an AC-demo change, not applied
 
 # build-script-hack.patch no longer applies to the 2026.10 compile.sh (more cmake flags were
 # appended after -DEVEREST_ENABLE_COMPILE_WARNINGS=ON), so add the module exclusion with sed instead

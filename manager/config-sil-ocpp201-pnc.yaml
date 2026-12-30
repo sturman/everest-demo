@@ -1,4 +1,4 @@
-# Based on EVerest 2026.10.0 config/config-sil-ocpp201-pnc.yaml, with demo changes:
+# Based on EVerest 2026.10.1 config/config-sil-ocpp201-pnc.yaml, with demo changes:
 # a single EVSE (the upstream EVSE 2 modules are removed), a single-phase EV and
 # no forced CertificateInstallation
 active_modules:
